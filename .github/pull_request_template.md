@@ -1,28 +1,86 @@
+name: PR Checklist Gate
 
-## Context & Links
-- **Jira Ticket(s):** 
-- **Solution Doc / DSD Ticket:** _(or N/A)_
-- **Related PR(s) (`staging` / `migrations`):** _(or N/A)_
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - reopened
+      - synchronize
+      - assigned
+      - unassigned
+      - labeled
+      - unlabeled
+      - review_requested
+      - ready_for_review
 
-## Summary of Changes
-<!-- Briefly describe what this PR does. For regressions caused by a previous PR, include: causing PR link, stacktrace, replication steps, root cause, and lesson learned. -->
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
-## Evidence & Artifacts
-<!-- Attach required screenshots/logs where applicable: Unit tests, Code coverage, local SonarQube/Snyk, DBeaver query plan + raw SQL, pre/post benchmark, or migration file tree + empty-migration check. -->
+permissions:
+  pull-requests: read
 
----
+jobs:
+  verify-metadata:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check assignee, reviewers, and labels
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const errors = [];
 
-## Developer Contract (All boxes must be checked to merge)
+            if (!pr.assignees || pr.assignees.length === 0) {
+              errors.push('Missing assignee.');
+            }
 
-### PR & Commits *(Required for all branches, including `uat`/`main`)*
-- [ ] **PR Metadata:** Assigned to the committer, labeled properly (type, feature/epic, module, and target branch label), and tagged with the right reviewers (co-dev + squad QGK for `dev`/`migrations`; main QGK + Lead for `uat`/`main`).
-- [ ] **Commits:** Follow `PRDV-XYZ - <present-tense message>`, have no duplicates, and accurately describe the patch.
+            if (
+              (!pr.requested_reviewers || pr.requested_reviewers.length === 0) &&
+              (!pr.requested_teams || pr.requested_teams.length === 0)
+            ) {
+              errors.push('Missing requested reviewer or team.');
+            }
 
-### Code Quality & Verification *(Check if verified, or N/A for `uat`/`main`/sync PRs)*
-- [ ] **Lint & Style:** Applied `ruff` linting and followed CoreBE Python Style Guidelines.
-- [ ] **Tests & Coverage:** Added/updated unit tests (success & failure paths) and attached test + coverage screenshots showing coverage maintained or increased.
-- [ ] **Security & Quality Scans:** Attached local SonarQube and Snyk scan results with no unresolved blockers.
+            if (!pr.labels || pr.labels.length === 0) {
+              errors.push('Missing PR label.');
+            }
 
-### Conditional Checks *(Complete and attach evidence above, or verify N/A)*
-- [ ] **Queries & Performance:** If adding/modifying queries or optimizing endpoints, attached raw SQL, DBeaver query plan, and pre/post benchmark *(or N/A)*.
-- [ ] **Migrations & Regressions:** If adding migrations, verified `NULL`/`BLANK` safety for shared tables and attached file tree + empty-migration logs; if fixing a bug from a prior PR, documented root cause and lesson learned above *(or N/A)*.
+            if (errors.length > 0) {
+              core.setFailed(errors.join('\n'));
+              return;
+            }
+
+            core.info('PR metadata verified: assignee, reviewer/team, and label are set.');
+
+  verify-checklist:
+    if: |
+      !github.event.pull_request.draft &&
+      github.event.action != 'assigned' &&
+      github.event.action != 'unassigned' &&
+      github.event.action != 'labeled' &&
+      github.event.action != 'unlabeled' &&
+      github.event.action != 'review_requested'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify top-level checklist boxes are checked
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const body = context.payload.pull_request.body || '';
+            const unchecked = (body.match(/^- \[ \]/gm) || []).length;
+            const checked = (body.match(/^- \[x\]/gim) || []).length;
+
+            if (checked === 0 && unchecked === 0) {
+              core.setFailed('PR description is missing the required checklist template.');
+              return;
+            }
+
+            if (unchecked > 0) {
+              core.setFailed(`PR checklist incomplete: ${unchecked} unchecked top-level item(s) remaining.`);
+              return;
+            }
+
+            core.info(`All ${checked} top-level checklist items verified.`);
